@@ -1,4 +1,4 @@
-# Stocks 24h race: exact-DP dev schedule (+$96.63) + momentum-core/EMA-swing race engine
+# Stocks 24h race v2: exact-DP dev (+$96.63) + breakout-core race engine (bootstrap p90 +16.28)
 
 [![make.fun · stocks-race-24h-20261202-0400](https://make.fun/badge/stocks-race-24h-20261202-0400.svg)](https://make.fun/bounty/stocks-race-24h-20261202-0400?utm_source=github&utm_medium=readme&utm_campaign=stocks-race-24h-20261202-0400)
 [![rank](https://make.fun/badge/stocks-race-24h-20261202-0400/casg7322-ui/stocks-race-24h-20261202-0400/rank.svg)](https://make.fun/bounty/stocks-race-24h-20261202-0400/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=stocks-race-24h-20261202-0400)

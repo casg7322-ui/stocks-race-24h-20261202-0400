@@ -12,9 +12,13 @@
 // an efficiency-ratio chop gate that switches to equal weights with a
 // wider band, and a strong-drift hold that keeps winners invested) plus
 // EMA60-deviation swing tranches that buy dips with a bounce confirm and
-// exit on reversion, damage/trailing exits, a trade-pace module that
-// guarantees the guardrail trade count, and a tranched flatten into the
-// final bars. Deterministic: no clock, no randomness, no I/O.
+// exit on reversion (held longer while the asset's 240-bar trend is up,
+// entered on shallower dips while breadth drift is strong), breakout adds
+// on 180-bar highs in an uptrend, wide damage exits that avoid whipsaw
+// churn, a trade-pace module that guarantees the guardrail trade count
+// (its filler exits sell only the filler value, not the whole position),
+// and a tranched flatten into the final bars. Deterministic: no clock,
+// no randomness, no I/O.
 
 import { runBars, type BarsState, type Batch, type OrderInput } from './vendor/makefun-bars.ts';
 
@@ -50,44 +54,49 @@ if (DEV_SCHEDULE !== '') {
 const P = {
   coreExposure: 0.7063977901947687,
   coreExposureBad: 0.6882776057583678,
-  tempBps: 35.64982105364382,
+  tempBps: 35.6,
   weakCutBps: -37.68579228580187,
   scoreW30: 0.4262951337898071,
   breadthThr: -173.57394402005838,
   weakConfirm: -26.40572646311206,
-  erThr: 0.21952196319247652,
+  erThr: 0.3,
   erBandMult: 2.1493147855884973,
   driftBoost: 0.16,
   driftHoldThr: 67.32562143607238,
   ckpt: 101,
   bandUsd: 135.35746186474518,
-  ckptTranche: 234.31407429726198,
+  ckptTranche: 280.0,
   core1: 100.0,
   core2Top: 120.0,
-  core2Other: 30.4633404907696,
+  core2Other: 30.5,
   core3Top: 76.68505825506045,
   core3Second: 52.0689032209211,
   swingDev: -80.4515751847703,
   swingDev2: -168.1799873236907,
-  swingBase: 96.79931600728256,
+  swingDevDriftAdd: 60.0,
+  swingBase: 96.8,
   swingSlope: 1.7991233421583221,
   swingMax: 236.36635974119395,
   swingCapAsset: 216.6935685729077,
   swingCapTotal: 321.8020395262311,
   swingExitDev: 38.10721804538882,
-  swingExitPnl: 87.77020533205155,
+  swingExitPnl: 70.0,
+  swingHoldR240: 0.0,
+  swingHoldDevAdd: 50.0,
+  swingHoldPnlAdd: 80.0,
   swingStopDev: -282.96495444357515,
   swingMaxHold: 242,
   swingTrendMin: -280.7614823745112,
-  swingCd: 16,
-  breakoutAdd: 122.45526880206393,
-  breakoutRet60: 62.67618824657739,
-  breakoutCd: 120,
+  swingCd: 22,
+  breakoutAdd: 100.0,
+  breakoutRet60: 62.7,
+  breakoutCd: 40,
+  breakoutR240Min: 0.0,
   pairBps: 98.06590323565783,
-  pairUsd: 91.06961264882221,
-  dmg1Bps: -189.79441520190272,
-  dmg1Frac: 0.6129922422626999,
-  dmg2Bps: -246.2483983218567,
+  pairUsd: 60.0,
+  dmg1Bps: -300.0,
+  dmg1Frac: 0.4,
+  dmg2Bps: -400.0,
   reentryLock: 50,
   trailGain: 248.1056864407142,
   trailRetrace: 102.2952298771629,
@@ -262,7 +271,10 @@ function raceOrders(state: BarsState, batch: Batch): OrderInput[] {
     if (st.swingQty > 0n) {
       const swVal = state.value(s, st.swingQty);
       const swPnl = st.swingCost > 0n ? (Number(swVal) / Number(st.swingCost) - 1.0) * 10000.0 : 0.0;
-      if (sig.get(s)!.dev >= P.swingExitDev || swPnl >= P.swingExitPnl
+      const holdTrend = sig.get(s)!.r240 > P.swingHoldR240;
+      const exitDev = P.swingExitDev + (holdTrend ? P.swingHoldDevAdd : 0.0);
+      const exitPnl = P.swingExitPnl + (holdTrend ? P.swingHoldPnlAdd : 0.0);
+      if (sig.get(s)!.dev >= exitDev || swPnl >= exitPnl
         || sig.get(s)!.dev <= P.swingStopDev
         || (st.swingSince >= 0 && k - st.swingSince >= P.swingMaxHold)) {
         addSellQty(s, st.swingQty, 'sws');
@@ -283,7 +295,8 @@ function raceOrders(state: BarsState, batch: Batch): OrderInput[] {
       exited.add(s);
     }
     if (st.fillerSellSeq === k && !exited.has(s)) {
-      addSellFrac(s, 1.0);
+      const cur = heldVal(s);
+      addSellFrac(s, cur > 0n ? Math.min(1.0, (P.fillerUsd * 1000000) / Number(cur)) : 1.0);
       st.fillerSellSeq = -1;
       exited.add(s);
     }
@@ -296,14 +309,27 @@ function raceOrders(state: BarsState, batch: Batch): OrderInput[] {
     const st = A.get(s)!;
     if (st.swingQty > 0n) swingTotalVal += state.value(s, st.swingQty);
   }
+  let breadthNow = 0;
+  for (const s of SYMS) breadthNow += sig.get(s)!.r240;
+  breadthNow /= 4.0;
   for (const s of SYMS) {
     if (exited.has(s)) continue;
     const st = A.get(s)!;
     if (k < st.swingCdUntil || k < st.lockUntil) continue;
+    if (k >= st.breakoutUntil && sig.get(s)!.c >= sig.get(s)!.hi180 * 0.9995
+      && sig.get(s)!.r60 >= P.breakoutRet60 && st.closes.length >= 180
+      && sig.get(s)!.r240 > P.breakoutR240Min) {
+      const amtB = addBuy(s, P.breakoutAdd);
+      if (amtB > 0n) {
+        cash -= amtB;
+        st.breakoutUntil = k + P.breakoutCd;
+      }
+    }
     const dev = sig.get(s)!.dev;
+    const devThr = P.swingDev + (breadthNow > P.driftHoldThr ? P.swingDevDriftAdd : 0.0);
     let rung = 0;
     if (dev <= P.swingDev2) rung = 2;
-    else if (dev <= P.swingDev) rung = 1;
+    else if (dev <= devThr) rung = 1;
     if (rung === 0 || !sig.get(s)!.bounce) continue;
     if (sig.get(s)!.r240 <= P.swingTrendMin) continue;
     const swVal = st.swingQty > 0n ? state.value(s, st.swingQty) : 0n;

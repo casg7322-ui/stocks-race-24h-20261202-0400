@@ -53,9 +53,9 @@ Per-symbol PnL: NVDAX +$69.32, TSLAX +$25.57, QQQX +$1.74, SPYX +$0.003
 leaves it almost untouched). The grade matches the offline DP simulation
 exactly (+$96.627074, 674 trades, 0 rejected, fees $38.14, DD 0.255%).
 
-## 3. Race mode — audit vs kit baselines
+## 3. Race mode — audit vs kit baselines (v1; v2 in section 6)
 
-The tables below are audits of the shipped TypeScript entry run as a
+The tables below are audits of the v1 shipped TypeScript entry run as a
 subprocess through the same harness path as the baselines. (The shipped
 TypeScript was also verified to reproduce the Python tuning replica exactly —
 PnL, trades, rejections — on 12 windows spanning all audit sets.) Audit
@@ -142,7 +142,58 @@ on the 40-window tuning set (tail score = 0.45·p90 + 0.65·topQ + 40·frac≥10
 - Guardrail floor holds under every perturbation: min trades on 1440-bar
   windows stays ≥ 31, max DD ≤ 2.9%.
 
-## 6. Determinism and hygiene
+## 6. v2 race-engine improvement (2 Dec 2026, after v1 submission)
+
+Goal: raise right-tail capture on drift (bootstrap) windows toward
+buy-and-hold levels without giving up the contiguous-slice tail or the
+guardrails. Dev mode is untouched (section 2 numbers reproduce exactly:
+net PnL 96,627,074 µUSDC, `action_log_sha256`
+`a76cd9f0a2d18b0a769642e78811bd518a5f19f4a19f1e939d204da75f0b435b`,
+kit `grade-local` process driver, worktree).
+
+Changes vs v1 (race mode only): breakout adds now fire independently of
+the swing-entry rung (in v1 they sat behind the dip-entry guards, so they
+almost never fired) and require a positive 240-bar trend; swing exits
+relax (dev +50 bps, PnL +80 bps) while the asset's 240-bar trend is up;
+swing entries use a 60 bps shallower dip threshold while breadth drift
+is strong; damage exits widen (dmg1 −300 bps selling 40%, dmg2 −400 bps)
+to cut whipsaw churn; the pace module's filler exit sells only the
+filler value instead of liquidating the whole position; checkpoint
+tranche $280, ER chop threshold 0.30, pairs tilt $60, swing cooldown 22.
+
+Shipped-TypeScript audit (same windows/method as section 3; the shipped
+TypeScript reproduces the Python tuning replica exactly on every window,
+including the holdout set):
+
+| set | bot | mean | med | p90 | topQ | frac≥10 | best | worst | minTr | maxDD | rej |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| slices360 | v1 | +0.54 | −0.73 | +12.69 | +10.36 | 0.20 | +12.69 | −10.25 | 10 | 1.08% | 0 |
+| slices360 | **v2** | +0.51 | −1.55 | **+12.69** | **+10.39** | 0.20 | +12.69 | −10.25 | 10 | 1.08% | 0 |
+| slices720 | v1 | +0.49 | +0.49 | +16.76 | +16.76 | 0.25 | +16.76 | −15.80 | 20 | 1.66% | 0 |
+| slices720 | **v2** | **+3.36** | **+5.75** | **+17.80** | **+17.80** | **0.50** | +17.80 | −15.88 | 17 | 1.65% | 0 |
+| bootstrap | v1 | −4.63 | −6.37 | +11.02 | +5.05 | 0.15 | +18.14 | −25.40 | 33 | 2.79% | 0 |
+| bootstrap | **v2** | **−1.62** | **−2.43** | **+16.28** | **+13.01** | **0.17** | **+26.88** | −22.55 | 30 | 3.07% | 0 |
+| mirrors | v1 | −7.33 | −7.18 | −0.93 | +0.99 | 0.00 | +5.27 | −18.87 | 10 | 2.34% | 0 |
+| mirrors | **v2** | −8.11 | −7.17 | **+0.10** | +0.97 | 0.00 | +5.49 | −22.04 | 10 | 3.48% | 0 |
+
+Composite tail score (sum over slices360/slices720/bootstrap of
+0.45·p90 + 0.65·topQ + 40·frac≥10 + 0.25·mean + 0.10·median): v1 61.55 →
+**v2 83.56 (+35.8%)**. No set's p90 or topQ drops by more than 15%
+(mirrors topQ −2% is the only decrease; mirrors p90 improves). On the
+bootstrap set v2 now beats buy-and-hold's p90 (+16.28 vs +14.89) and
+closes most of the topQ gap (+13.01 vs +16.08) while keeping the trade
+guardrail buy-and-hold fails.
+
+Holdout (20 new 1440-bar bootstrap windows, seeds disjoint from tuning,
+same drift grid): v1 tail score 17.48 (mean −3.75, p90 +16.76, topQ
++11.57, frac≥10 0.10, minTr 34, maxDD 3.0%) → **v2 24.66** (mean −3.22,
+p90 +17.84, topQ +14.91, frac≥10 0.20, minTr 35, maxDD 2.9%, 0 rejected).
+
+Guardrails on 1440-bar windows (bootstrap + holdout): min filled trades
+30 (≥30 design target; race requirement ≥20), max drawdown 3.07%,
+0 rejected on every window.
+
+## 7. Determinism and hygiene
 
 - Two official `grade-local` runs produce identical `action_log_sha256`
   (section 2); a third run from `/tmp` is also identical — the entry does not
